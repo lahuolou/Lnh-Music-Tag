@@ -194,6 +194,15 @@ func makeTempCopy(path string) (string, func(), error) {
 	}
 	tmpName := tmp.Name()
 	_ = tmp.Close()
+	// os.CreateTemp 建出的文件恒为 0600，而 copyFile 里 OpenFile 的 perm 参数只对
+	// 「新建」生效、对已存在的临时文件无效；replaceFile 用 rename 覆盖后，0600 就成
+	// 了成品的权限位（用户的 0644/0664 被改掉）。这里显式把源文件权限位搬过来。
+	if info, serr := os.Stat(abs); serr == nil {
+		if cerr := os.Chmod(tmpName, info.Mode().Perm()); cerr != nil {
+			os.Remove(tmpName)
+			return "", nil, fmt.Errorf("carry mode to temp: %w", cerr)
+		}
+	}
 	if err := copyFile(abs, tmpName); err != nil {
 		os.Remove(tmpName)
 		return "", nil, fmt.Errorf("copy original: %w", err)
