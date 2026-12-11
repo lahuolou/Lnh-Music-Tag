@@ -3,6 +3,7 @@
 package taglibx
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -143,6 +144,11 @@ func WriteCover(path string, imageBytes []byte) error {
 // 损坏用户原始音频；本函数先写临时副本（同文件系统，rename 才是原子的），
 // 校验可解析后再替换，替换失败自动恢复原文件，任何阶段失败原文件都保持完整。
 func SaveTagsAtomic(path string, tagsMap map[string][]string, clear bool) error {
+	// 目标值与现有值完全相同（且不要求清空其它键）时不复制、不重写：
+	// 一次无变化的写入会换掉 inode、刷 mtime，让外部同步/备份误判为“文件已变”。
+	if !clear && tagsUnchanged(path, tagsMap) {
+		return nil
+	}
 	tmpName, cleanup, err := makeTempCopy(path)
 	if err != nil {
 		return err
@@ -163,6 +169,10 @@ func SaveTagsAtomic(path string, tagsMap map[string][]string, clear bool) error 
 
 // SaveCoverAtomic 与 SaveTagsAtomic 同理：封面（图片数据）写入也走临时副本+校验+替换。
 func SaveCoverAtomic(path string, imageBytes []byte) error {
+	// 同一张封面重复写入同样跳过（理由同 SaveTagsAtomic）。
+	if cur, err := taglib.ReadImage(path); err == nil && bytes.Equal(cur, imageBytes) {
+		return nil
+	}
 	tmpName, cleanup, err := makeTempCopy(path)
 	if err != nil {
 		return err
@@ -178,6 +188,28 @@ func SaveCoverAtomic(path string, imageBytes []byte) error {
 		return fmt.Errorf("replace original: %w", err)
 	}
 	return nil
+}
+
+// tagsUnchanged 判断目标标签与文件现有值是否完全相同。只在 clear=false 时有
+// 意义：clear=true 要求删除目标里没出现的键，必须真的重写。多值字段（artist、
+// genre…）按顺序比较，顺序本身是语义的一部分。读失败一律按“有变化”处理。
+func tagsUnchanged(path string, tagsMap map[string][]string) bool {
+	current, err := taglib.ReadTags(path)
+	if err != nil {
+		return false
+	}
+	for k, want := range tagsMap {
+		got := current[k]
+		if len(got) != len(want) {
+			return false
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // makeTempCopy copies path to a same-directory temp file (same filesystem so the
