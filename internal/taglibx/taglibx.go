@@ -194,15 +194,6 @@ func makeTempCopy(path string) (string, func(), error) {
 	}
 	tmpName := tmp.Name()
 	_ = tmp.Close()
-	// os.CreateTemp 建出的文件恒为 0600，而 copyFile 里 OpenFile 的 perm 参数只对
-	// 「新建」生效、对已存在的临时文件无效；replaceFile 用 rename 覆盖后，0600 就成
-	// 了成品的权限位（用户的 0644/0664 被改掉）。这里显式把源文件权限位搬过来。
-	if info, serr := os.Stat(abs); serr == nil {
-		if cerr := os.Chmod(tmpName, info.Mode().Perm()); cerr != nil {
-			os.Remove(tmpName)
-			return "", nil, fmt.Errorf("carry mode to temp: %w", cerr)
-		}
-	}
 	if err := copyFile(abs, tmpName); err != nil {
 		os.Remove(tmpName)
 		return "", nil, fmt.Errorf("copy original: %w", err)
@@ -210,7 +201,12 @@ func makeTempCopy(path string) (string, func(), error) {
 	return tmpName, func() { os.Remove(tmpName) }, nil
 }
 
-// copyFile copies src to dst, preserving the source file's permission bits.
+// copyFile copies src to dst and applies the source file's permission bits.
+//
+// os.OpenFile 的 perm 参数只对「新建」生效：调用方传进来的 dst 往往是
+// os.CreateTemp 建好的文件（恒 0600），perm 会被内核忽略，因此权限位必须在
+// 复制完成后用 os.Chmod 显式设置，否则 rename 覆盖后成品就是 0600。
+// 源文件读取失败或 os.Stat 失败一律返回错误，由调用方删除临时文件。
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -229,7 +225,14 @@ func copyFile(src, dst string) error {
 		_ = out.Close()
 		return err
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		return err
+	}
+	// Chmod 失败必须回报：静默吞掉就等于继续把 0600 的文件替换进用户库。
+	if err := os.Chmod(dst, info.Mode().Perm()); err != nil {
+		return fmt.Errorf("apply mode: %w", err)
+	}
+	return nil
 }
 
 // replaceFile atomically swaps src into dst: dst is first renamed to a unique
